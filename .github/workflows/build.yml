@@ -1,0 +1,72 @@
+# Compile l'APK debug de FuckNavigation sur les serveurs de GitHub.
+# Emplacement dans le dépôt : .github/workflows/build.yml
+# Fonctionne avec FuckNavigation.zip déposé à la racine, ou avec le projet décompressé.
+name: Compiler l'APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Trouver le projet (décompresse le zip si besoin)
+        id: projet
+        shell: bash
+        run: |
+          if [ -f settings.gradle.kts ]; then
+            dir=.
+          elif [ -f FuckNavigation/settings.gradle.kts ]; then
+            dir=FuckNavigation
+          else
+            shopt -s nullglob
+            zips=(*.zip)
+            if [ ${#zips[@]} -ne 1 ]; then
+              echo "::error::Il faut exactement un fichier .zip à la racine du dépôt (trouvé : ${#zips[@]})."
+              exit 1
+            fi
+            unzip -q "${zips[0]}" -d extrait
+            settings=$(find extrait -maxdepth 2 -name settings.gradle.kts -print -quit)
+            if [ -z "$settings" ]; then
+              echo "::error::Le zip ne contient pas le projet."
+              exit 1
+            fi
+            dir=$(dirname "$settings")
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Tests et APK
+        shell: bash
+        working-directory: ${{ steps.projet.outputs.dir }}
+        run: bash ./gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      # En cas d'échec, les erreurs apparaissent en bas de la page du build, prêtes à copier.
+      - name: Résumé des erreurs
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo '```'
+            grep -E -A8 '^e: |^\* What went wrong|error:' "$RUNNER_TEMP/build.log" | head -n 80 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: FuckNavigation-apk
+          path: ${{ steps.projet.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
